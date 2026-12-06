@@ -89,6 +89,9 @@ h2 { font-size: 16px; font-weight: 760; }
 .sidebar-source { flex-shrink: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 8px; padding: 10px 22px; border-top: 1px solid var(--line); font-size: 10px; color: var(--muted); }
 .sidebar-source a { text-decoration: none; color: #227569; }
 .sidebar-source a:hover { text-decoration: underline; }
+.scope-link { color: #245e57; font-weight: 600; font-size: 13px; white-space: nowrap; text-decoration: none; }
+.scope-link:hover { text-decoration: underline; }
+.national-shape-note { margin: 6px 0; font-size: 11px; color: var(--muted); }
 
 .map-panel { position: relative; min-height: 0; min-width: 0; overflow: hidden; isolation: isolate; background: #182c3e; }
 #map { position: absolute; inset: 0; }
@@ -127,6 +130,10 @@ h2 { font-size: 16px; font-weight: 760; }
 .map-legend i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #a2f8e5; }
 .map-legend span:first-child i { width: 12px; height: 3px; border-radius: 4px; background: #47e3c4; }
 .map-legend span:last-child i { background: #97c8ff; }
+.national-map-legend[hidden] { display: none; }
+.national-map-legend span:first-child i { background: #91c4df; }
+.national-map-legend span:nth-child(2) i { width: 12px; height: 3px; border-radius: 4px; background: #47e3c4; }
+.national-map-legend span:last-child i { background: #a2f8e5; }
 .selected-card {
   position: absolute; left: 20px; bottom: 26px; width: 270px; padding: 13px;
   color: #f1f8fc; background: #132c3deF; border: 1px solid #7796a776; border-radius: 13px;

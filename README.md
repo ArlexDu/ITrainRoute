@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-打开终端给出的地址，首页会进入原有的 `JingHuHighTrain.html` 入口。现代前端位于 `WebContent/route-app/`，旧 Java/Struts 源码及 WAR 归档保留在仓库中。新版通过 Vite 启动。
+打开终端给出的地址，首页默认进入全国铁路。点击右上角的「京沪高铁」可进入原有的 `JingHuHighTrain.html` 入口。现代前端位于 `WebContent/route-app/`，旧 Java/Struts 源码及 WAR 归档保留在仓库中。新版通过 Vite 启动。
 
 页面按设备时钟换算北京时间（UTC+8），总览列出已经发车、尚未到终点的车次，也包含按时刻表停站的车次。在搜索框输入沿线车站，查看未来 90 分钟的计划到站，点击车次直接跟车。跟车卡片显示模拟速度，按计划时间出发、到站及停站。
 
@@ -22,6 +22,19 @@ npm run dev
 - [京沪高铁轨道](https://www.openstreetmap.org/relation/356778)由 OpenStreetMap 贡献者维护，派生线路数据按 [ODbL 1.0](https://www.openstreetmap.org/copyright) 提供。更新后的模拟使用两股独立轨道，按 OSM 单向标记的整体走向分配。站点位置与轨道几何已对齐，未逐车核验站台或临时换线。
 - 用 Python 3.10+ 和 Pillow 可重新生成线路。运行 `python tools/build-jinghu-profile.py --cache PATH`，脚本会获取 OSM 线路关系和沿线所需地形瓦片，并生成 `WebContent/route-app/jinghu-track-profile.json`。
 - 生产构建使用 `npm run build`，结果输出到 `dist/`。
+
+## 全国铁路
+
+全国地图默认绘制从 GTFS 车次线路合并得到的客运铁路概览。按北京时间和 GTFS 时刻表模拟已发车、尚未到达终点的车次，列车途中停站时保持在站内。点击地图上的列车点，会展开并高亮全程线路，在地图上标注经停车站。车站查询列出未来 90 分钟的计划到达，点击车次可查看停站时刻并跟车。缺少可用几何时仍可查时刻表。
+
+全国模式使用本地导入的[中国铁路 GTFS 发布包](https://github.com/wensimehrp/chinese-railway-gtfs/releases)，数据按 CC BY 4.0 发布。下载其中的 `output_gtfs.zip`，在仓库根目录导入。新版快照也用同一条命令。页面会显示快照版本及开行日覆盖状态。
+
+```powershell
+.\tools\Import-NationalGtfs.ps1 -Archive C:\Downloads\output_gtfs.zip
+npm run dev
+```
+
+导入输出位于 `WebContent/public/national/`，由 Git 忽略。构建会复制已导入的快照。全国模式以该快照为准，京沪模式继续使用 RailGo。
 
 ## 历史桥隧资料
 

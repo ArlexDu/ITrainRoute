@@ -34,18 +34,57 @@ function projectStation(position, points, cumulative) {
   return nearest;
 }
 
-function prepareTrack(track, stationPositions) {
-  const points = track.points;
+function trackDistances(points) {
   const cumulative = [0];
   for (let index = 1; index < points.length; index++) {
     cumulative.push(cumulative[index - 1] + distance(points[index - 1], points[index]));
   }
+  return cumulative;
+}
+
+function prepareTrack(track, stationPositions) {
+  const points = track.points;
+  const cumulative = trackDistances(points);
   const stations = Object.entries(stationPositions).map(([name, position]) => {
     const anchor = projectStation(position, points, cumulative);
     if (anchor.error > 200) throw new Error(`车站 ${name} 离京沪轨道过远（${Math.round(anchor.error)} m）`);
     return { name, ...anchor };
   }).sort((a, b) => a.meters - b.meters);
   return { points, cumulative, stations, length: cumulative.at(-1) };
+}
+
+export function prepareNationalTrain(code, rawStops, shape, maxAnchorError = 2500) {
+  let points = shape;
+  let cumulative = trackDistances(points);
+  let anchors = rawStops.map(({ position }) => projectStation(position, points, cumulative));
+  const approximate = points.length < 2 || anchors.some((anchor, index) => (
+    anchor.error > maxAnchorError || (index > 0 && anchor.meters <= anchors[index - 1].meters)
+  ));
+  if (approximate) {
+    points = rawStops.map(({ position }) => position);
+    cumulative = trackDistances(points);
+    anchors = cumulative.map((meters) => ({ meters }));
+  }
+  const track = { points, cumulative, length: cumulative.at(-1) };
+  return { ...prepareMotionTrain(code, rawStops, track, anchors.map(({ meters }) => meters)), approximate };
+}
+
+export function prepareMotionTrack(points) {
+  const cumulative = trackDistances(points);
+  return { points, cumulative, length: cumulative.at(-1) };
+}
+
+export function prepareMotionTrain(code, rawStops, track, meters) {
+  const stops = rawStops.map(({ name, arrival, departure }, index) => ({
+    station: name, arrival, departure, meters: meters[index],
+  }));
+  return {
+    code, direction: 1, track, stops,
+    start: stops[0].departure, end: stops.at(-1).arrival,
+    journeys: stops.slice(1).map((stop, index) => (
+      motionProfile(stop.meters - stops[index].meters, stop.arrival - stops[index].departure)
+    )),
+  };
 }
 
 export function prepareRailway(profile) {
@@ -120,7 +159,7 @@ function segmentIndex(cumulative, target) {
   return low;
 }
 
-function sample(route, meters) {
+export function positionAt(route, meters) {
   const { points, cumulative } = route;
   const target = Math.max(0, Math.min(route.length, meters));
   const index = segmentIndex(cumulative, target);
@@ -132,9 +171,9 @@ function sample(route, meters) {
 }
 
 export function locate(track, meters, direction) {
-  const current = sample(track, meters);
-  const rear = sample(track, meters - 18 * direction);
-  const ahead = sample(track, meters + 18 * direction);
+  const current = positionAt(track, meters);
+  const rear = positionAt(track, meters - 18 * direction);
+  const ahead = positionAt(track, meters + 18 * direction);
   const east = (ahead[0] - rear[0]) * Math.cos(current[1] * RADIANS);
   const north = ahead[1] - rear[1];
   const bearing = (Math.atan2(east, north) / RADIANS + 360) % 360;

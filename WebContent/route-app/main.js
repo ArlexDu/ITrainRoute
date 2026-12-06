@@ -28,6 +28,7 @@ app.innerHTML = `
   <header class="topbar">
     <div class="brand"><span class="brand-mark">${trainIcon}</span><span>ITrainRoute<small>京沪高铁</small></span></div>
     <div class="header-meta">
+      <a class="scope-link" href="./NationalRail.html">全国铁路</a>
       <span class="snapshot-date" id="board-date"></span>
       <div class="beijing-clock">${clockIcon}<div><strong id="clock"></strong><small>北京时间 UTC+8</small></div></div>
     </div>

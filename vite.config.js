@@ -11,6 +11,7 @@ export default defineConfig({
       input: {
         index: fileURLToPath(new URL('./WebContent/index.html', import.meta.url)),
         jinghu: fileURLToPath(new URL('./WebContent/JingHuHighTrain.html', import.meta.url)),
+        national: fileURLToPath(new URL('./WebContent/NationalRail.html', import.meta.url)),
       },
     },
   },
