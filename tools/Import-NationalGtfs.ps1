@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)]
-    [string]$Archive
+    [string]$Archive,
+    [string]$Rails
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,11 @@ try {
     } finally {
         $zip.Dispose()
     }
-    node (Join-Path $PSScriptRoot 'import-national-gtfs.mjs') $staging.FullName (Join-Path $workspace 'WebContent/public/national')
+    $options = @()
+    $cachedRails = Join-Path $workspace 'build/national-rails.jsonl'
+    if (!$Rails -and (Test-Path -LiteralPath $cachedRails)) { $Rails = $cachedRails }
+    if ($Rails) { $options += (Resolve-Path -LiteralPath $Rails).Path }
+    node (Join-Path $PSScriptRoot 'import-national-gtfs.mjs') $staging.FullName (Join-Path $workspace 'WebContent/public/national') @options
     if ($LASTEXITCODE) { throw 'GTFS import failed' }
 } finally {
     $expected = [IO.Path]::Combine([IO.Path]::GetTempPath(), $staging.Name)

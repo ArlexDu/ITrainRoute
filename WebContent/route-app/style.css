@@ -91,7 +91,7 @@ h2 { font-size: 16px; font-weight: 760; }
 .sidebar-source a:hover { text-decoration: underline; }
 .scope-link { color: #245e57; font-weight: 600; font-size: 13px; white-space: nowrap; text-decoration: none; }
 .scope-link:hover { text-decoration: underline; }
-.national-shape-note { margin: 6px 0; font-size: 11px; color: var(--muted); }
+.national-shape-note { margin: 0 0 10px; font-size: 11px; color: #ffdfa1; }
 
 .map-panel { position: relative; min-height: 0; min-width: 0; overflow: hidden; isolation: isolate; background: #182c3e; }
 #map { position: absolute; inset: 0; }
@@ -136,9 +136,11 @@ h2 { font-size: 16px; font-weight: 760; }
 .national-map-legend span:last-child i { background: #a2f8e5; }
 .selected-card {
   position: absolute; left: 20px; bottom: 26px; width: 270px; padding: 13px;
+  display: flex; flex-direction: column; max-height: calc(100% - 38px);
   color: #f1f8fc; background: #132c3deF; border: 1px solid #7796a776; border-radius: 13px;
   box-shadow: 0 10px 24px #07151b50; backdrop-filter: blur(12px);
 }
+.selected-card > :not(#train-stops) { flex-shrink: 0; }
 .selected-heading { display: flex; align-items: center; gap: 9px; }
 .selected-symbol { color: #99f0d8; background: #254f51; }
 .selected-heading div { min-width: 0; flex: 1; display: grid; }

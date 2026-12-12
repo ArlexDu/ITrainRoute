@@ -1,5 +1,6 @@
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { isTrackGap } from './simulation.js';
 
 const FOLLOW_ZOOM = 12;
 const ROUTE_COLOR = '#47e3c4';
@@ -59,6 +60,20 @@ export function createRailMap(container, railway, selectTrain, cancelFollow, nat
   const routeFeature = (points, approximate = false) => ({
     type: 'Feature', properties: { approximate }, geometry: { type: 'LineString', coordinates: points },
   });
+  function routeSections(points, approximate) {
+    if (points.length < 2) return [];
+    if (approximate) return [routeFeature(points, true)];
+    const sections = [];
+    let start = 0;
+    for (let i = 1; i < points.length; i++) {
+      if (!isTrackGap(points[i - 1], points[i])) continue;
+      if (i - start > 1) sections.push(routeFeature(points.slice(start, i)));
+      sections.push(routeFeature([points[i - 1], points[i]], true));
+      start = i;
+    }
+    if (points.length - start > 1) sections.push(routeFeature(points.slice(start)));
+    return sections;
+  }
   let routeData = collection(railway
     ? Object.values(railway).map((track) => routeFeature(track.points.map(([lng, lat]) => [lng, lat])))
     : []);
@@ -83,6 +98,19 @@ export function createRailMap(container, railway, selectTrain, cancelFollow, nat
   markerLabel.className = 'selected-map-code';
   markerElement.append(markerArrow, markerLabel);
   const selectedMarker = new maplibregl.Marker({ element: markerElement, anchor: 'center' });
+  const card = container.parentElement.querySelector('.selected-card');
+
+  function followOffset() {
+    if (!card || card.hidden) return [0, 0];
+    const x = container.clientWidth / 2;
+    const y = container.clientHeight / 2;
+    const right = card.offsetLeft + card.offsetWidth;
+    const top = card.offsetTop;
+    if (x > right + 24 || y < top - 24) return [0, 0];
+    // Leave room for the legend above the train and the timetable beside it.
+    if (top >= 140) return [0, Math.round((top + 60) / 2 - y)];
+    return [Math.round(right + (container.clientWidth - right) / 3 - x), 0];
+  }
 
   function trainAtPixel(pixel) {
     const radius = railway ? 3 : 9;
@@ -104,26 +132,34 @@ export function createRailMap(container, railway, selectTrain, cancelFollow, nat
   }
 
   function centerFollowCamera() {
+    const [dx, dy] = followOffset();
+    const pixel = map.project(pose.position);
+    const target = map.unproject([pixel.x - dx, pixel.y - dy]);
     const center = map.getCenter();
-    if (Math.abs(center.lng - pose.position[0]) < 1e-8
-        && Math.abs(center.lat - pose.position[1]) < 1e-8) return;
-    map.jumpTo({ center: pose.position });
+    if (Math.abs(center.lng - target.lng) < 1e-8 && Math.abs(center.lat - target.lat) < 1e-8) return;
+    map.jumpTo({ center: target });
   }
 
   map.once('style.load', () => {
     if (!railway) {
-      map.addSource('national-network', { type: 'geojson', data: networkData, maxzoom: 9 });
+      map.addSource('national-network', { type: 'geojson', data: networkData, tolerance: 0.15 });
       map.addLayer({
-        id: 'national-network', type: 'line', source: 'national-network', maxzoom: 11,
+        id: 'national-network', type: 'line', source: 'national-network',
+        filter: ['==', ['get', 'approximate'], false],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': '#91c4df',
-          'line-opacity': ['interpolate', ['linear'], ['zoom'], 3, 0.67, 6, 0.88, 9, 0.72, 10.9, 0],
+          'line-opacity': ['interpolate', ['linear'], ['zoom'], 3, 0.67, 6, 0.88, 9, 0.72],
           'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.8, 6, 1.35, 9, 2],
         },
       });
+      map.addLayer({
+        id: 'national-gaps', type: 'line', source: 'national-network',
+        filter: ['==', ['get', 'approximate'], true],
+        paint: { 'line-color': '#91c4df', 'line-opacity': 0.6, 'line-width': 1.5, 'line-dasharray': [3, 3] },
+      });
     }
-    map.addSource('route', { type: 'geojson', data: routeData });
+    map.addSource('route', { type: 'geojson', data: routeData, tolerance: 0.15 });
     map.addSource('stations', {
       type: 'geojson', data: collection(stations.map(({ position }) => point(position, {}))),
     });
@@ -220,7 +256,7 @@ export function createRailMap(container, railway, selectTrain, cancelFollow, nat
       map.getSource('national-network')?.setData(networkData);
     },
     setRoute(points, approximate, stops = []) {
-      routeData = collection(points.length > 1 ? [routeFeature(points, approximate)] : []);
+      routeData = collection(routeSections(points, approximate));
       routeStations = collection(stops.map(({ name, position }, index) => (
         point(position, { name, terminal: index === 0 || index === stops.length - 1 })
       )));
@@ -245,7 +281,7 @@ export function createRailMap(container, railway, selectTrain, cancelFollow, nat
     follow(nextPose) {
       following = true;
       pose = nextPose;
-      map.easeTo({ center: pose.position, zoom: FOLLOW_ZOOM, duration: 650 }, { followTransition: true });
+      map.easeTo({ center: pose.position, offset: followOffset(), zoom: FOLLOW_ZOOM, duration: 650 }, { followTransition: true });
     },
     release() {
       following = false;

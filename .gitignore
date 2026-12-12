@@ -1,3 +1,4 @@
 node_modules/
 dist/
 /WebContent/public/national/
+/build/national-rails.jsonl

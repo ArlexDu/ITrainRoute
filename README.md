@@ -25,7 +25,11 @@ npm run dev
 
 ## 全国铁路
 
-全国地图默认绘制从 GTFS 车次线路合并得到的客运铁路概览。按北京时间和 GTFS 时刻表模拟已发车、尚未到达终点的车次，列车途中停站时保持在站内。点击地图上的列车点，会展开并高亮全程线路，在地图上标注经停车站。车站查询列出未来 90 分钟的计划到达，点击车次可查看停站时刻并跟车。缺少可用几何时仍可查时刻表。
+全国地图按北京时间和 GTFS 时刻表模拟已发车、尚未到达终点的车次，列车途中停站时保持在站内。点击地图上的列车点，会展开并高亮全程线路，在地图上标注经停车站。车站查询列出未来 90 分钟的计划到达，点击车次可查看停站时刻并跟车。
+
+浅蓝色客运铁路、高亮线路和列车共用同一组轨道坐标。导入时按 GTFS 线路点序号排序，共用区段只存一次，往返车次按各自的方向行驶。默认利用项目中的京沪双线数据校正附近走向一致的线路。模拟位置受线路数据精度影响，不能用来判断实际车次所在的股道或站台。
+
+相邻线路点相距超过 25 公里时，地图以虚线标出该段，列车进入后暂停定位，驶出后恢复。整趟车缺少可用线路、停站顺序无法匹配或站间里程明显异常时，仍可查看时刻表，地图仅显示站间虚线。
 
 全国模式使用本地导入的[中国铁路 GTFS 发布包](https://github.com/wensimehrp/chinese-railway-gtfs/releases)，数据按 CC BY 4.0 发布。下载其中的 `output_gtfs.zip`，在仓库根目录导入。新版快照也用同一条命令。页面会显示快照版本及开行日覆盖状态。
 
@@ -34,7 +38,17 @@ npm run dev
 npm run dev
 ```
 
-导入输出位于 `WebContent/public/national/`，由 Git 忽略。构建会复制已导入的快照。全国模式以该快照为准，京沪模式继续使用 RailGo。
+导入输出位于 `WebContent/public/national/`，由 Git 忽略。构建会复制已导入的快照。全国模式以该快照为准，京沪模式继续使用 RailGo。旧版快照可直接打开，重新导入后可使用精细轨道校正和新的共享线路文件 `routes.json`。运行 `npm test` 可离线检查运动和轨道匹配。
+
+### 可选的全国轨道校正
+
+可从 [Open CR Map Data](https://crmapdata.lihugang.top/) 获取 `railway-china.osm.pbf`，用 Python 和 osmium 提取铁路。PowerShell 导入脚本会自动使用本机的 `build/national-rails.jsonl`，也可用 `-Rails` 指定其他提取文件。导入时按距离和方向匹配附近铁路，保留 GTFS 的线路顺序和分岔关系。轨道数据来自 [OpenStreetMap 贡献者](https://www.openstreetmap.org/copyright)，派生轨道数据按 ODbL 1.0 提供。
+
+```powershell
+python -m pip install osmium
+python tools/extract-national-rails.py C:\Downloads\railway-china.osm.pbf build/national-rails.jsonl
+.\tools\Import-NationalGtfs.ps1 -Archive C:\Downloads\output_gtfs.zip
+```
 
 ## 历史桥隧资料
 

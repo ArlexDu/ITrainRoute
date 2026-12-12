@@ -2,6 +2,7 @@ const EARTH_RADIUS = 6371008.8;
 const RADIANS = Math.PI / 180;
 const DAY_SECONDS = 86400;
 const MAX_SERVICE_SPEED = 350 / 3.6;
+const MAX_TRACK_STEP = 25000;
 
 function distance(a, b) {
   const dLat = (b[1] - a[1]) * RADIANS;
@@ -11,25 +12,41 @@ function distance(a, b) {
   return 2 * EARTH_RADIUS * Math.asin(Math.sqrt(halfChord));
 }
 
-function mix(a, b, fraction) {
-  return [a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction];
+// MapLibre draws a straight segment in Web Mercator between GeoJSON vertices.
+// Linear latitude interpolation can miss that line on long diagonal sections.
+function mercatorY(latitude) {
+  return Math.asinh(Math.tan(latitude * RADIANS));
 }
 
-function projectStation(position, points, cumulative) {
+function mix(a, b, fraction) {
+  if (fraction === 0) return [a[0], a[1]];
+  if (fraction === 1) return [b[0], b[1]];
+  const y = mercatorY(a[1]);
+  const latitude = Math.atan(Math.sinh(y + (mercatorY(b[1]) - y) * fraction)) / RADIANS;
+  return [a[0] + (b[0] - a[0]) * fraction, latitude];
+}
+
+function projectStation(position, points, cumulative, maxError = Infinity, start = -Infinity, end = Infinity) {
   let nearest = { error: Infinity };
-  const longitudeScale = Math.cos(position[1] * RADIANS);
+  const y = mercatorY(position[1]);
+  const latitudeRange = maxError / EARTH_RADIUS / RADIANS;
   for (let index = 1; index < points.length; index++) {
+    if (cumulative[index] <= start) continue;
+    if (cumulative[index - 1] > end) break;
     const a = points[index - 1];
     const b = points[index];
-    const dx = (b[0] - a[0]) * longitudeScale;
-    const dy = b[1] - a[1];
-    const dot = (position[0] - a[0]) * longitudeScale * dx + (position[1] - a[1]) * dy;
+    if (Math.min(a[1], b[1]) > position[1] + latitudeRange
+      || Math.max(a[1], b[1]) < position[1] - latitudeRange) continue;
+    const ay = mercatorY(a[1]);
+    const dx = (b[0] - a[0]) * RADIANS;
+    const dy = mercatorY(b[1]) - ay;
+    const dot = (position[0] - a[0]) * RADIANS * dx + (y - ay) * dy;
     const fraction = Math.max(0, Math.min(1, dot / (dx ** 2 + dy ** 2) || 0));
+    const meters = cumulative[index - 1] + fraction * (cumulative[index] - cumulative[index - 1]);
+    if (meters <= start || meters > end) continue;
     const projected = mix(a, b, fraction);
     const error = distance(position, projected);
-    if (error < nearest.error) {
-      nearest = { error, position: projected, meters: cumulative[index - 1] + fraction * (cumulative[index] - cumulative[index - 1]) };
-    }
+    if (error < nearest.error) nearest = { error, position: projected, meters };
   }
   return nearest;
 }
@@ -53,25 +70,48 @@ function prepareTrack(track, stationPositions) {
   return { points, cumulative, stations, length: cumulative.at(-1) };
 }
 
-export function prepareNationalTrain(code, rawStops, shape, maxAnchorError = 2500) {
-  let points = shape;
-  let cumulative = trackDistances(points);
-  let anchors = rawStops.map(({ position }) => projectStation(position, points, cumulative));
-  const approximate = points.length < 2 || anchors.some((anchor, index) => (
-    anchor.error > maxAnchorError || (index > 0 && anchor.meters <= anchors[index - 1].meters)
-  ));
-  if (approximate) {
-    points = rawStops.map(({ position }) => position);
-    cumulative = trackDistances(points);
-    anchors = cumulative.map((meters) => ({ meters }));
+export function prepareNationalTrain(code, rawStops, shape, maxAnchorError = 750) {
+  const track = prepareMotionTrack(shape);
+  const anchors = [];
+  for (let index = 0; shape.length >= 2 && index < rawStops.length; index++) {
+    const { position, arrival } = rawStops[index];
+    const previous = anchors.at(-1) ?? -Infinity;
+    // A circular route can visit the same station twice. Match the two ends
+    // near their respective endpoints and only search ahead along the route.
+    let start = previous;
+    let end = Infinity;
+    if (index === 0 && distance(position, shape[0]) <= maxAnchorError) end = 2 * maxAnchorError;
+    if (index === rawStops.length - 1 && distance(position, shape.at(-1)) <= maxAnchorError) {
+      start = Math.max(start, track.length - 2 * maxAnchorError);
+    }
+    const { error, meters } = projectStation(position, shape, track.cumulative, maxAnchorError, start, end);
+    if (error > maxAnchorError || inTrackGap(track, meters)) break;
+    // Reject impossible detours while allowing for minute-rounded timetables.
+    if (index && meters - previous > MAX_SERVICE_SPEED * (arrival - rawStops[index - 1].departure + 60)) break;
+    anchors.push(meters);
   }
-  const track = { points, cumulative, length: cumulative.at(-1) };
-  return { ...prepareMotionTrain(code, rawStops, track, anchors.map(({ meters }) => meters)), approximate };
+  if (anchors.length === rawStops.length) return prepareMotionTrain(code, rawStops, track, anchors);
+  const fallback = prepareMotionTrack(rawStops.map(({ position }) => position));
+  return { ...prepareMotionTrain(code, rawStops, fallback, fallback.cumulative), approximate: true };
+}
+
+// Sparse sections are shown as dashed connections, never as verified rails.
+export function isTrackGap(a, b) {
+  return distance(a, b) > MAX_TRACK_STEP;
+}
+
+export function inTrackGap(track, meters) {
+  if (!track.gaps?.length) return false;
+  return track.gaps.some(([start, end]) => start < meters && meters < end);
 }
 
 export function prepareMotionTrack(points) {
   const cumulative = trackDistances(points);
-  return { points, cumulative, length: cumulative.at(-1) };
+  const gaps = [];
+  for (let i = 1; i < points.length; i++) {
+    if (cumulative[i] - cumulative[i - 1] > MAX_TRACK_STEP) gaps.push([cumulative[i - 1], cumulative[i]]);
+  }
+  return { points, cumulative, length: cumulative.at(-1), gaps };
 }
 
 export function prepareMotionTrain(code, rawStops, track, meters) {
@@ -79,7 +119,7 @@ export function prepareMotionTrain(code, rawStops, track, meters) {
     station: name, arrival, departure, meters: meters[index],
   }));
   return {
-    code, direction: 1, track, stops,
+    code, direction: 1, track, stops, approximate: false,
     start: stops[0].departure, end: stops.at(-1).arrival,
     journeys: stops.slice(1).map((stop, index) => (
       motionProfile(stop.meters - stops[index].meters, stop.arrival - stops[index].departure)
@@ -181,6 +221,7 @@ export function locate(track, meters, direction) {
 }
 
 export function motionProfile(length, duration) {
+  if (length === 0) return { length, duration, peak: 0, rampUp: 0, rampDown: 0 };
   const acceleration = 0.42;
   const braking = 0.58;
   const rampCoefficient = 1 / acceleration + 1 / braking;

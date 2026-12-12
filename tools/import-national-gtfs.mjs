@@ -1,11 +1,13 @@
 import { createReadStream } from 'node:fs';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { buildNationalNetwork } from './build-national-network.mjs';
+import { buildNationalNetwork, cleanShape } from './build-national-network.mjs';
+import { alignNationalTracks, loadRailWays } from './align-national-tracks.mjs';
+import { routePoints } from '../WebContent/route-app/national-data.js';
 import { prepareNationalTrain } from '../WebContent/route-app/simulation.js';
 
-const [source, output] = process.argv.slice(2);
+const [source, output, railFile] = process.argv.slice(2);
 
 function csvRow(line) {
   if (!line.includes('"')) return line.split(',');
@@ -31,50 +33,6 @@ function seconds(value) {
   if (!/^\d{2,3}:[0-5]\d:[0-5]\d$/.test(value ?? '')) return null;
   const [hour, minute, second] = value.split(':').map(Number);
   return hour * 3600 + minute * 60 + second;
-}
-
-function shapeBucket(id) {
-  let hash = 0;
-  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return hash % 128;
-}
-
-// Thin densely sampled sections while keeping turns and the two endpoints.
-function simplify(points, spacing = 120, corner = 5) {
-  const keep = [points[0]];
-  for (let index = 1; index < points.length - 1; index++) {
-    const [x, y] = points[index];
-    const [ax, ay] = keep.at(-1);
-    const [bx, by] = points[index + 1];
-    const distance = Math.hypot(x - ax, y - ay);
-    if (distance < 15) continue;
-    const deviation = Math.abs((x - ax) * (by - ay) - (y - ay) * (bx - ax))
-      / (Math.hypot(bx - ax, by - ay) || 1);
-    if (distance >= spacing || deviation >= corner) keep.push(points[index]);
-  }
-  keep.push(points.at(-1));
-  const deltas = [];
-  let x = 0;
-  let y = 0;
-  for (const [nextX, nextY] of keep) {
-    if (nextX === x && nextY === y) continue;
-    deltas.push(nextX - x, nextY - y);
-    x = nextX;
-    y = nextY;
-  }
-  return deltas;
-}
-
-function decode(deltas) {
-  let lon = 0;
-  let lat = 0;
-  const result = [];
-  for (let index = 0; index < deltas.length; index += 2) {
-    lon += deltas[index];
-    lat += deltas[index + 1];
-    result.push([lon / 1e5, lat / 1e5]);
-  }
-  return result;
 }
 
 let version;
@@ -117,72 +75,65 @@ for (const [id, trip] of trips) {
 }
 if (!trips.size) throw new Error('No usable GTFS trips');
 
-const required = new Set([...trips.values()].map(({ shape }) => shape).filter(Boolean));
-const tripsByShape = new Map();
-for (const [id, trip] of trips) {
-  if (!trip.shape) continue;
-  if (!tripsByShape.has(trip.shape)) tripsByShape.set(trip.shape, []);
-  tripsByShape.get(trip.shape).push([id, trip]);
+// GTFS allows interleaved shapes and unsorted rows. Preserve the original
+// sequence and all bends; shared geometry is compressed after matching stops.
+const shapes = new Map();
+for (const { shape } of trips.values()) {
+  if (shape && !shapes.has(shape)) shapes.set(shape, []);
 }
-const buckets = Array.from({ length: 128 }, () => ({}));
-const fleet = Array.from({ length: 16 }, () => ({ shapes: {}, trips: {} }));
-const available = new Set();
-const mappedTrips = new Set();
-let shapeId;
-let points = [];
-function storeShape() {
-  if (points.length < 2) return;
-  const bucket = shapeBucket(shapeId);
-  buckets[bucket][shapeId] = simplify(points);
-  available.add(shapeId);
-  const deltas = simplify(points, 900, 32);
-  const coordinates = decode(deltas);
-  if (coordinates.length < 2) return;
-  const motion = fleet[bucket % fleet.length];
-  for (const [id, { code, stops }] of tripsByShape.get(shapeId)) {
-    const records = stops.map(([station, arrival, departure]) => {
+for await (const row of table('shapes.txt')) {
+  const points = shapes.get(row.shape_id);
+  if (!points) continue;
+  const lon = Number(row.shape_pt_lon);
+  const lat = Number(row.shape_pt_lat);
+  const order = Number(row.shape_pt_sequence);
+  if (Number.isFinite(lon) && Number.isFinite(lat) && Number.isInteger(order)) {
+    points.push([Math.round(lon * 1e5) / 1e5, Math.round(lat * 1e5) / 1e5, order]);
+  }
+}
+for (const [id, points] of shapes) {
+  points.sort((a, b) => a[2] - b[2]);
+  const cleaned = cleanShape(points);
+  if (cleaned.length < 2) shapes.delete(id);
+  else shapes.set(id, cleaned.map(([lon, lat]) => [lon, lat]));
+}
+
+const network = buildNationalNetwork(shapes);
+if (!network.features.length) throw new Error('GTFS contains no usable network geometry');
+shapes.clear();
+const profile = JSON.parse(await readFile(new URL('../WebContent/route-app/jinghu-track-profile.json', import.meta.url)));
+const ways = Object.values(profile.tracks).map(track => track.points);
+if (railFile) {
+  for (const way of await loadRailWays(railFile)) ways.push(way);
+}
+const { matched, total } = alignNationalTracks(network, ways);
+console.log(`OSM: ${matched} of ${total} samples matched nearby rails`);
+
+let mapped = 0;
+const records = [];
+for (const [id, { code, service, shape, stops }] of trips) {
+  const refs = network.shapes[shape];
+  let anchors = null;
+  if (refs) {
+    const points = routePoints(network.features, refs);
+    const rawStops = stops.map(([station, arrival, departure]) => {
       const [name, lon, lat] = stations[station];
       return { name, position: [lon, lat], arrival, departure };
     });
-    const train = prepareNationalTrain(code, records, coordinates, 750);
-    if (train.approximate) continue;
-    motion.shapes[shapeId] = deltas;
-    motion.trips[id] = train.stops.map(({ meters }) => Math.round(meters * 10) / 10);
-    mappedTrips.add(id);
+    const train = prepareNationalTrain(code, rawStops, points);
+    if (!train.approximate) {
+      anchors = train.stops.map(({ meters }) => meters);
+      mapped++;
+    }
   }
+  records.push([id, code, service, refs ? shape : null,
+    stops.map(([station, arrival, departure]) => [station, arrival, departure]), anchors]);
 }
-for await (const row of table('shapes.txt')) {
-  if (shapeId !== row.shape_id) {
-    storeShape();
-    shapeId = row.shape_id;
-    points = [];
-  }
-  if (!required.has(shapeId)) continue;
-  const lon = Number(row.shape_pt_lon);
-  const lat = Number(row.shape_pt_lat);
-  if (Number.isFinite(lon) && Number.isFinite(lat)) points.push([Math.round(lon * 1e5), Math.round(lat * 1e5)]);
-}
-storeShape();
 
 const shapeDirectory = join(output, version);
 await mkdir(shapeDirectory, { recursive: true });
-for (const [bucket, shapes] of buckets.entries()) {
-  if (Object.keys(shapes).length) await writeFile(join(shapeDirectory, `${bucket}.json`), JSON.stringify(shapes));
-}
-for (const [bucket, motion] of fleet.entries()) {
-  if (Object.keys(motion.trips).length) await writeFile(join(shapeDirectory, `motion-${bucket}.json`), JSON.stringify(motion));
-}
-const network = buildNationalNetwork(buckets);
-if (!network.features.length) throw new Error('GTFS contains no usable network geometry');
-await writeFile(join(shapeDirectory, 'network.json'), JSON.stringify(network));
-const payload = {
-  version, stations, calendars,
-  trips: [...trips].map(([id, { code, service, shape, stops }]) => [
-    id, code, service, available.has(shape) ? [shapeBucket(shape), shape] : null,
-    stops.map(([station, arrival, departure]) => [station, arrival, departure]),
-    mappedTrips.has(id) ? shapeBucket(shape) % fleet.length : null,
-  ]),
-};
+await writeFile(join(shapeDirectory, 'routes.json'), JSON.stringify(network));
+const payload = { version, stations, calendars, trips: records, routeFormat: 2 };
 await writeFile(join(output, 'index.tmp'), JSON.stringify(payload));
 await rename(join(output, 'index.tmp'), join(output, 'index.json'));
-console.log(`GTFS ${version}: ${stations.length} stations, ${trips.size} trips, ${mappedTrips.size} mapped trips, ${network.features.length} network paths`);
+console.log(`GTFS ${version}: ${stations.length} stations, ${trips.size} trips, ${mapped} mapped trips, ${network.features.length} network paths`);

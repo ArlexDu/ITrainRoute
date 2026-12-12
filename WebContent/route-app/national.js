@@ -2,8 +2,8 @@ import trainIcon from 'lucide/icons/train-front.svg?raw';
 import searchIcon from 'lucide/icons/search.svg?raw';
 import clockIcon from 'lucide/icons/clock-3.svg?raw';
 import { createRailMap } from './rail-map.js';
-import { beijingTime, clockTime, locate, positionAt, prepareNationalTrain, stateAt } from './simulation.js';
-import { activeNationalServices, loadNationalFleet, loadNationalNetwork, loadNationalShape, openNationalFeed } from './national-data.js';
+import { beijingTime, clockTime, inTrackGap, locate, positionAt, prepareNationalTrain, stateAt } from './simulation.js';
+import { activeNationalServices, loadNationalRoutes, openNationalFeed } from './national-data.js';
 import './style.css';
 
 const $ = (selector) => document.querySelector(selector);
@@ -46,7 +46,7 @@ $('#app').innerHTML = `
           <span id="national-status" class="status"></span>
         </div>
         <div class="selected-next" id="national-next"></div>
-        <p id="national-shape-note" class="national-shape-note" hidden>缺少可匹配的线路，无法在地图上跟车。虚线为站间连线。</p>
+        <p id="national-shape-note" class="national-shape-note" hidden></p>
         <div class="follow-metrics">
           <div><span>模拟时速</span><strong><span id="national-speed">0</span> <small>km/h</small></strong></div>
         </div>
@@ -84,7 +84,8 @@ let selectionRequest = 0;
 let following = false;
 let boardSignature;
 let stationsByName;
-const fleet = new Map();
+let fleet = new Map();
+let routesReady;
 let fleetAvailable;
 
 function releaseFollow() {
@@ -101,8 +102,10 @@ function renderBoard(now) {
   const active = activeNationalServices(services, now.seconds);
   text('#national-count', active.length);
   if (fleetAvailable) {
-    const mapped = active.filter(({ id, trip }) => fleet.has(trip.id)
-      || (selected?.id === id && selectedTrain && !selectedTrain.approximate)).length;
+    const mapped = active.filter(({ trip, offset }) => {
+      const train = fleet.get(trip.id);
+      return train && (!train.track.gaps.length || !inTrackGap(train.track, stateAt(train, now.seconds - offset).meters));
+    }).length;
     notice.hidden = mapped === active.length && services.hasToday;
     if (services.hasToday) notice.textContent = mapped === active.length ? '' : `地图显示 ${mapped} 趟已匹配线路的车次`;
   }
@@ -184,7 +187,8 @@ function update(now = beijingTime()) {
     }
   }
   const message = !services.hasToday ? '该 GTFS 快照暂无今天的始发班次，仍可查询有记录的跨日车次。'
-    : fleetAvailable === false ? '未载入全国列车线路，可重新导入 GTFS 快照。' : '';
+    : fleetAvailable === false ? '未载入全国列车线路，可重新导入 GTFS 快照。'
+      : railMap && !fleetAvailable ? '正在载入全国铁路线路…' : '';
   notice.hidden = !message;
   notice.textContent = message;
   renderBoard(now);
@@ -199,6 +203,7 @@ function updateFleet(now) {
     const train = fleet.get(entry.trip.id);
     if (!train || (selected?.id === entry.id && selectedTrain && !selectedTrain.approximate)) continue;
     const { meters } = stateAt(train, now.seconds - entry.offset);
+    if (inTrackGap(train.track, meters)) continue;
     points.push({ id: entry.id, direction: 1, position: positionAt(train.track, meters) });
   }
   railMap.updateTrains(points);
@@ -207,25 +212,32 @@ function updateFleet(now) {
 function updateTrain(now) {
   if (!selectedTrain || !selected) return;
   const state = stateAt(selectedTrain, now.seconds - selected.offset);
-  const pose = locate(selectedTrain.track, state.meters, 1);
   text('#national-status', statuses[state.status]);
   $('#national-status').dataset.status = state.status;
   const active = state.status === 'running' || state.status === 'stopped';
+  const gap = inTrackGap(selectedTrain.track, state.meters);
   const canFollow = Boolean(active && railMap && !selectedTrain.approximate);
-  text('#national-speed', selectedTrain.approximate ? '—' : Math.round(state.speed * 3.6));
-  $('#national-follow').disabled = !canFollow;
+  const note = selectedTrain.approximate ? '缺少可匹配的线路，无法在地图上跟车。虚线为站间连线。'
+    : gap ? '当前区段缺少轨道数据，驶出虚线区段后恢复定位。'
+      : selectedTrain.track.gaps.length ? '虚线区段缺少轨道数据，途经时将暂停定位。' : '';
+  $('#national-shape-note').hidden = !note;
+  text('#national-shape-note', note);
+  text('#national-speed', selectedTrain.approximate || gap ? '—' : Math.round(state.speed * 3.6));
+  $('#national-follow').disabled = !canFollow || (gap && !following);
   const plan = state.status === 'waiting' || state.status === 'stopped' ? state.next.departure : state.next?.arrival;
   text('#national-next', state.next
     ? `${state.next.station} ${timeLabel(plan + selected.offset)} ${state.status === 'waiting' || state.status === 'stopped' ? '发车' : '到达'}`
     : `${terminal(selected.trip)} ${timeLabel(selected.end)} 到达`);
   if (!canFollow && following) releaseFollow();
-  railMap?.updateSelected(canFollow ? { code: selected.trip.code, active: true, pose } : null);
+  railMap?.updateSelected(canFollow && !gap ? {
+    code: selected.trip.code, active: true, pose: locate(selectedTrain.track, state.meters, 1),
+  } : null);
 }
 
 function follow() {
   if (!railMap || !selectedTrain || !selected || selectedTrain.approximate) return;
   const state = stateAt(selectedTrain, beijingTime().seconds - selected.offset);
-  if (state.status !== 'running' && state.status !== 'stopped') return;
+  if ((state.status !== 'running' && state.status !== 'stopped') || inTrackGap(selectedTrain.track, state.meters)) return;
   following = true;
   $('#national-follow').setAttribute('aria-pressed', 'true');
   text('#national-follow', '退出跟车');
@@ -258,16 +270,9 @@ async function selectTrain(entry, showFullRoute = false) {
   railMap?.setRoute([]);
   railMap?.updateSelected(null);
   update();
-  let shape = [];
-  try {
-    shape = await loadNationalShape(feed.version, entry.trip.shape);
-  } catch (error) {
-    console.warn('Selected train shape unavailable', error);
-  }
+  await routesReady;
   if (request !== selectionRequest || selected?.id !== entry.id) return;
-  const detailedTrain = prepareNationalTrain(entry.trip.code, entry.trip.stops, shape);
-  selectedTrain = detailedTrain.approximate ? fleet.get(entry.trip.id) ?? detailedTrain : detailedTrain;
-  $('#national-shape-note').hidden = !selectedTrain.approximate;
+  selectedTrain = fleet.get(entry.trip.id) ?? prepareNationalTrain(entry.trip.code, entry.trip.stops, []);
   const routeStops = selectedTrain.stops.map(({ station, meters }) => ({
     name: station,
     position: positionAt(selectedTrain.track, meters),
@@ -276,7 +281,7 @@ async function selectTrain(entry, showFullRoute = false) {
   $('#national-toggle-stops').disabled = false;
   renderStops();
   update();
-  if (showFullRoute) railMap?.focusRoute(selectedTrain.track.points);
+  if (showFullRoute || $('#national-follow').disabled) railMap?.focusRoute(selectedTrain.track.points);
   else follow();
 }
 
@@ -328,18 +333,15 @@ async function init() {
     }
     update();
     if (railMap) {
-      void loadNationalFleet(feed, (trains) => {
-        for (const [id, train] of trains) fleet.set(id, train);
-      }).then((available) => {
-        fleetAvailable = available;
-        update();
-      });
-      try {
-        railMap.setNetwork(await loadNationalNetwork(feed.version));
+      routesReady = loadNationalRoutes(feed).then(({ network, fleet: trains }) => {
+        railMap.setNetwork(network);
+        fleet = trains;
+        fleetAvailable = true;
         $('#national-legend').hidden = false;
-      } catch (error) {
-        console.warn('National overview geometry unavailable', error);
-      }
+      }).catch((error) => {
+        fleetAvailable = false;
+        console.warn('National railway geometry unavailable', error);
+      }).finally(() => update());
     }
   } catch (error) {
     console.error(error);
